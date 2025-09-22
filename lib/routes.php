@@ -11,6 +11,7 @@ use Kirby\Exception\Exception;
 use Kirby\Http\Response;
 use Kirby\Toolkit\A;
 use Scottboms\EtsySDK\EtsyAuth;
+use Scottboms\EtsySDK\ShopService;
 
 return [
 	/**
@@ -184,7 +185,7 @@ return [
 				$payload = null;
 
 				// single shop resource?
-				if (is_object($shopOrCollection) && get_class($shopOrCollection) === EtsyShop::class) {
+				if (is_object($shopOrCollection) && get_class($shopOrCollection) === ShopService::class) {
 					$payload = [$toArray($shopOrCollection)];
 				}
 
@@ -230,8 +231,7 @@ return [
 
 
 	/**
-	 * get all listings from shop (images included)
-	 * caches the combined payload: listings+images:{shop_id}:{hash(params)}
+	 * get listings from etsy api/cache
 	 */
 	[
 		'pattern' => 'etsy/listings',
@@ -240,187 +240,28 @@ return [
 			if (!EtsyAuth::client()) {
 				return Response::json([
 					'authorized' => false,
-					'error' => 'Missing or expired token. Visit /etsy/oauth/start to connect.'
+					'error'      => 'Missing or expired token. Visit /etsy/oauth/start to connect.'
 				], 401);
 			}
 
-			try {
-				// resolve shop_id
-				$shopId = get('shop_id') ?? 0;
+			$force = in_array(strtolower((string)(get('refresh') ?? '')), ['1','true','yes'], true);
 
-				if ($shopId <= 0) {
-					$cached = Scottboms\EtsySDK\EtsyAuth::cache()->get('shop_id');
-					if (is_numeric($cached)) {
-						$shopId = $cached;
-					}
-				}
+			$svc     = new ShopService();
+			$payload = $svc->getCombinedListings($force);
 
-				if ($shopId <= 0) {
-					$me = \Etsy\Resources\User::me();
-					$userId = $me->user_id ?? 0;
-					if ($userId <= 0) {
-						return Response::json(['error' => 'Could not determine authenticated user_id.'], 500);
-					}
-					$shop = \Etsy\Resources\Shop::getByUserId($userId);
-					if (is_object($shop) && property_exists($shop, 'shop_id')) {
-						$shopId = $shop->shop_id;
-					} elseif (is_array($shop)) {
-						$shopId = $shop['shop_id'] ?? 0;
-					}
-					if ($shopId <= 0) {
-						return Response::json(['error' => 'Could not determine shop_id for the user.'], 500);
-					}
-					Scottboms\EtsySDK\EtsyAuth::cache()->set('shop_id', $shopId);
-				}
-
-	      // build sdk params (force includes[]=images)
-				$params = [];
-
-				if ($state = trim(get('state') ?? '')) $params['state']  = $state; // active|inactive|draft
-				if ($limit = get('limit') ?? 0) $params['limit']  = max(1, min($limit, 100));
-				if ($offset = get('offset') ?? 0) $params['offset'] = max(0, $offset);
-
-				if ($includes = trim(get('includes') ?? '')) {
-					$params['includes'] = array_map('trim', explode(',', $includes));
-				}
-				// always include images
-				$params['includes'] = array_values(array_unique(array_merge(
-					($params['includes'] ?? []),
-					['images']
-				)));
-
-				if ($sectionIds = trim(get('shop_section_ids') ?? '')) {
-					// accept comma-separated list or single int
-					$params['shop_section_ids'] = strpos($sectionIds, ',') !== false
-						? array_map('intval', array_map('trim', explode(',', $sectionIds)))
-						: $sectionIds;
-				}
-
-				if ($sortOn = trim(get('sort_on') ?? '')) $params['sort_on'] = $sortOn; // created|price|...
-				if ($sortDir = trim(get('sort_order') ?? '')) $params['sort_order'] = $sortDir; // asc|desc
-
-				// combined cache key
-				$paramsForKey = $params;
-				foreach (['includes', 'shop_section_ids'] as $k) {
-					if (isset($paramsForKey[$k]) && is_array($paramsForKey[$k])) {
-						$arr = $paramsForKey[$k]; sort($arr); $paramsForKey[$k] = $arr;
-					}
-				}
-				ksort($paramsForKey);
-				$combinedKey = 'listings+images:' . $shopId . ':' . substr(sha1(json_encode($paramsForKey)), 0, 16);
-
-				$cache       = Scottboms\EtsySDK\EtsyAuth::cache();
-				$ttlCombined = option('scottboms.etsy-sdk.listingsWithImagesTtl') ?? 30;
-				$force       = in_array(strtolower(get('refresh') ?? ''), ['1', 'true', 'yes'], true);
-
-				// serve from combined cache
-				if (!$force && ($warm = $cache->get($combinedKey))) {
-					return Response::json($warm, 200);
-				}
-
-				// fetch listings (images included)
-				$collection = \Etsy\Resources\Listing::allByShop($shopId, $params);
-
-				// normalize to array
-				$listings = [];
-				if (is_object($collection) && method_exists($collection, 'toArray')) {
-					$listings = $collection->toArray();
-				} elseif (is_object($collection) && property_exists($collection, 'data')) {
-					$listings = array_map(function ($item) {
-						return is_object($item) && method_exists($item, 'toArray') ? $item->toArray() : $item;
-					}, $collection->data ?? []);
-				} elseif (is_array($collection)) {
-					$listings = $collection;
-				}
-
-				// normalize nested images to an array of arrays
-				if (!empty($listings)) {
-					foreach ($listings as &$l) {
-						// make sure listing is an array
-						$l = is_array($l) ? $l : (is_object($l) && method_exists($l, 'toArray') ? $l->toArray() : $l);
-
-						$imgs = $l['images'] ?? null;
-
-						// case 1: images is a collection-like object with ->toArray()
-						if (is_object($imgs) && method_exists($imgs, 'toArray')) {
-							$l['images'] = $imgs->toArray();
-							continue;
-						}
-
-						// case 2: images is an object with ->data holding image resources
-						if (is_object($imgs) && property_exists($imgs, 'data')) {
-							$l['images'] = array_map(
-								fn($img) => is_object($img) && method_exists($img, 'toArray') ? $img->toArray() : $img,
-								$imgs->data ?? []
-							);
-							continue;
-						}
-
-						// case 3: images is an assoc array with 'data' or 'results'
-						if (is_array($imgs) && (isset($imgs['data']) || isset($imgs['results']))) {
-							$inner = $imgs['data'] ?? $imgs['results'] ?? [];
-							$l['images'] = array_map(
-							fn($img) => is_object($img) && method_exists($img, 'toArray') ? $img->toArray() : $img,
-								$inner
-							);
-							continue;
-						}
-
-						// case 4: images is already a list, but may contain objects -> map them
-						if (is_array($imgs)) {
-							// if it's a pure list, convert any objects inside
-							if (array_keys($imgs) === range(0, count($imgs) - 1)) {
-								$l['images'] = array_map(
-									fn($img) => is_object($img) && method_exists($img, 'toArray') ? $img->toArray() : $img,
-									$imgs
-								);
-							} else {
-								// not a pure list; last resort pick common containers
-								$inner = $imgs['data'] ?? $imgs['results'] ?? [];
-								$l['images'] = array_map(
-									fn($img) => is_object($img) && method_exists($img, 'toArray') ? $img->toArray() : $img,
-									$inner
-								);
-							}
-							continue;
-						}
-
-						// fallback: ensure key exists
-						if (!isset($l['images'])) {
-							$l['images'] = [];
-						}
-					}
-					unset($l);
-				}
-
-				// build and cache payload (contains `images`)
-				$payload = [
-					'authorized' => true,
-					'shop_id'    => $shopId,
-					'count'      => count($listings),
-					'listings'   => $listings,
-				];
-
-				$cache->set($combinedKey, $payload, $ttlCombined);
-				return Response::json($payload, 200);
-
-			} catch (\Throwable $e) {
-				// serve stale combined on error if available
-				if (isset($combinedKey)) {
-					$cache = $cache ?? Scottboms\EtsySDK\EtsyAuth::cache();
-					if ($stale = $cache->get($combinedKey)) {
-						return Response::json($stale, 200);
-					}
-				}
-				return Response::json(['error' => 'Failed to fetch listings: ' . $e->getMessage()], 500);
+			// choose a sensible status on error
+			if (!($payload['authorized'] ?? false) && isset($payload['error'])) {
+				$code = str_contains(strtolower($payload['error']), 'token') ? 401 : 500;
+				return Response::json($payload, $code);
 			}
+
+			return Response::json($payload, 200);
 		}
 	],
 
 
 	/**
-	 * get all images for a given listing
-	 * tries the page-level combined cache first or fetches live
+	 * get listing images
 	 */
 	[
 		'pattern' => 'etsy/listings/(:num)/images',
@@ -429,63 +270,38 @@ return [
 			if (!EtsyAuth::client()) {
 				return Response::json([
 					'authorized' => false,
-					'error' => 'Missing or expired token. Visit /etsy/oauth/start to connect.'
+					'error'      => 'Missing or expired token. Visit /etsy/oauth/start to connect.'
 				], 401);
 			}
 
-			try {
-				// try serving the page-level combined cache (if present)
-				$cache  = Scottboms\EtsySDK\EtsyAuth::cache();
-				$shopId = $cache->get('shop_id') ?? 0;
+			$svc       = new ShopService();
+			$fromCache = $svc->findListingImagesFromCombined($listingId);
 
-				if ($shopId > 0) {
-					// use "no-params" variant
-					$keyNoParams = 'listings+images:' . $shopId . ':' . substr(sha1(json_encode([])), 0, 16);
-					if ($warm = $cache->get($keyNoParams)) {
-						foreach ($warm['listings'] ?? [] as $it) {
-							$it = is_array($it) ? $it : $it;
-							if ($it['listing_id'] ?? 0 === $listingId) {
-								$imgs = $it['images'] ?? [];
-								return Response::json([
-									'authorized' => true,
-									'listing_id' => $listingId,
-									'count'      => is_countable($imgs) ? count($imgs) : 0,
-									'images'     => $imgs,
-								], 200);
-							}
-						}
-					}
-				}
-
-				// otherwise fetch live
-				$coll = \Etsy\Resources\ListingImage::all($listingId);
-
-				if (is_object($coll) && method_exists($coll, 'toArray')) {
-					$images = $coll->toArray();
-				} elseif (is_object($coll) && property_exists($coll, 'data')) {
-					$images = array_map(
-						fn($img) => is_object($img) && method_exists($img, 'toArray') ? $img->toArray() : $img,
-						$coll->data ?? []
-					);
-				} elseif (is_array($coll)) {
-					$images = $coll;
-				} else {
-					$images = [];
-				}
-
+			if (is_array($fromCache)) {
 				return Response::json([
 					'authorized' => true,
 					'listing_id' => $listingId,
-					'count'      => is_countable($images) ? count($images) : 0,
+					'count'      => count($fromCache),
+					'images'     => $fromCache,
+				], 200);
+			}
+
+			// live fetch (no write; page-level cache stays the single source of truth)
+			try {
+				$images = $svc->getListingImagesLive($listingId);
+				return Response::json([
+					'authorized' => true,
+					'listing_id' => $listingId,
+					'count'      => count($images),
 					'images'     => $images,
 				], 200);
-
 			} catch (\Throwable $e) {
-				return Response::json(['error' => 'Failed to fetch listing images: ' . $e->getMessage()], 500);
+				return Response::json([
+					'error' => 'Failed to fetch listing images: ' . $e->getMessage(),
+				], 500);
 			}
 		}
 	],
-
 
 	/**
 	 * debug/utility route

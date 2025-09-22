@@ -3,7 +3,8 @@
 @include_once __DIR__ . '/vendor/autoload.php';
 
 F::loadClasses([
-	'Scottboms\\EtsySDK\\EtsyAuth' => 'classes/EtsyAuth.php'
+	'Scottboms\\EtsySDK\\EtsyAuth' => 'classes/EtsyAuth.php',
+	'Scottboms\\EtsySDK\\ShopService' => 'classes/ShopService.php',
 ], __DIR__);
 
 Kirby::plugin('scottboms/etsy-sdk', [
@@ -17,10 +18,6 @@ Kirby::plugin('scottboms/etsy-sdk', [
 	],
 
 	'routes' => require __DIR__ . '/lib/routes.php',
-
-	'models' => [
-		'shop' => ShopPage::class,
-	],
 
 	'fieldMethods' => require __DIR__ . '/lib/fieldMethods.php',
 
