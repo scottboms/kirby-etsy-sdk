@@ -1,0 +1,28 @@
+{
+	"name": "scottboms/etsy-sdk",
+	"description": "Etsy SDK Plugin",
+	"license": "MIT",
+	"type": "kirby-plugin",
+	"version": "1.0.0",
+	"authors": [
+		{
+			"name": "Scott Boms",
+			"email": "plugins@scottboms.com"
+		}
+	],
+	"require": {
+		"getkirby/composer-installer": "^1.1",
+		"rhysnhall/etsy-php-sdk": "^1.1"
+	},
+	"autoload": {
+		"psr-4": {
+			"Scottboms\\EtsySDK\\": "classes/"
+		}
+	},
+	"config": {
+		"optimize-autoloader": true,
+		"allow-plugins": {
+			"getkirby/composer-installer": true
+		}
+	}
+}
