@@ -37,6 +37,15 @@ class EtsyClient
 
 
 	/**
+	 * etsy v3 api base url
+	 */
+	protected static function baseUrl(): string
+	{
+		return 'https://openapi.etsy.com/v3/application';
+	}
+
+
+	/**
 	 * try to refresh tokens with the stored refresh_token
 	 * returns the new token payload (assoc. array) or null on failure
 	 */
@@ -95,8 +104,12 @@ class EtsyClient
 		$now     = time();
 		$skew    = 60; // refresh 1 minute before expiry
 
+		// if no expiry recorded but we have tokens, force a refresh once to set it
+		$needsRefresh = ($expAt === 0 && $access !== '' && $refresh !== '')
+			|| ($access !== '' && $expAt <= ($now + $skew));
+
 		// if we have a fresh/enough token, use it
-		if ($access !== '' && $expAt > ($now + $skew)) {
+		if ($access !== '' && !$needsRefresh) {
 			return $access;
 		}
 
@@ -116,6 +129,172 @@ class EtsyClient
 
 		// no valid/refreshable token available
 		return null;
+	}
+
+
+	/**
+	 * build etsy auth headers from the current (refreshed) access token
+	 */
+	protected static function authHeaders(): ?array
+	{
+		$opts     = option('scottboms.etsy-sdk') ?? [];
+		$clientId = (string)($opts['clientId'] ?? '');
+		$token    = static::accessToken();
+
+		if ($clientId === '' || $token === null) {
+			return null;
+		}
+
+		return [
+			'Authorization' => 'Bearer ' . $token,
+			'x-api-key'     => $clientId,
+			'Accept'        => 'application/json',
+		];
+	}
+
+	/**
+	 * core request with one automatic refresh+retry on 401/403
+	 *
+	 * @param 'GET'|'POST'|'PUT'|'DELETE' $method
+	 * @param string $path      e.g. 'users/me' or "shops/$shopId/listings"
+	 * @param array  $query     query params
+	 * @param null|array|string $body JSON-encoded by default if array
+	 * @param array  $extraHeaders extra headers to merge
+	 * @return array{status:int, body:string, headers:array<string,string>}
+	 */
+	public static function request(string $method, string $path, array $query = [], $body = null, array $extraHeaders = []): array
+	{
+		$auth = static::authHeaders();
+		if ($auth === null) {
+			return [
+				'status' => 401,
+				'body'   => json_encode(['authorized' => false, 'error' => 'Missing clientId or access token'], JSON_UNESCAPED_SLASHES),
+				'headers'=> [],
+			];
+		}
+
+		$url = rtrim(static::baseUrl(), '/') . '/' . ltrim($path, '/');
+		if (!empty($query)) {
+			$url .= '?' . http_build_query($query);
+		}
+
+		$headers = array_merge($auth, $extraHeaders);
+		$opts    = ['headers' => $headers, 'timeout' => 30];
+
+		// encode array bodies as JSON by default
+		if ($body !== null) {
+			if (is_array($body)) {
+				$opts['headers']['Content-Type'] = $opts['headers']['Content-Type'] ?? 'application/json';
+				$opts['data'] = json_encode($body, JSON_UNESCAPED_SLASHES);
+			} else {
+				$opts['data'] = $body;
+			}
+		}
+
+		$call = fn() => match (strtoupper($method)) {
+			'POST'   => Remote::post($url, $opts),
+			'PUT'    => Remote::request('PUT', $url, $opts),
+			'DELETE' => Remote::request('DELETE', $url, $opts),
+			default  => Remote::get($url, $opts),
+		};
+
+		// first attempt
+		$resp = $call();
+		$code = $resp->code();
+
+		// refresh + retry once on 401/403
+		if (in_array($code, [401, 403], true)) {
+			$optsCfg  = option('scottboms.etsy-sdk') ?? [];
+			$cacheKey = $optsCfg['cacheKey'] ?? 'tokens';
+			$cache    = static::cache();
+			$data     = $cache->get($cacheKey) ?? [];
+			$refresh  = $data['refresh_token'] ?? '';
+
+			if ($refresh !== '') {
+				$new = static::refreshToken(($optsCfg['clientId'] ?? ''), $refresh);
+				if (is_array($new)) {
+					$now = time();
+					$data['access_token']  = $new['access_token']  ?? ($data['access_token'] ?? '');
+					$data['refresh_token'] = $new['refresh_token'] ?? ($data['refresh_token'] ?? '');
+					$data['expires_at']    = $now + $new['expires_in'] ?? 3600;
+					$cache->set($cacheKey, $data);
+
+					// retry with fresh auth headers
+					$headers = array_merge(static::authHeaders() ?? [], $extraHeaders);
+					$opts['headers'] = $headers;
+					$resp = $call();
+					$code = $resp->code();
+				}
+			}
+		}
+
+		// return raw body; routes/templates decide how to use it
+		return [
+			'status'  => $code,
+			'body'    => (string)$resp->content(),
+			'headers' => [
+				'x-ratelimit-limit'     => $resp->header('x-ratelimit-limit') ?? '',
+				'x-ratelimit-remaining' => $resp->header('x-ratelimit-remaining') ?? '',
+			],
+		];
+	}
+
+
+	/**
+	 * etsy api v3 get method
+	 */
+	public static function get(string $path, array $query = [], array $extraHeaders = []): array
+	{
+		return static::request('GET', $path, $query, null, $extraHeaders);
+	}
+
+
+	/**
+	 * etsy api v3 post method
+	 */
+	public static function post(string $path, array|string $body = [], array $query = [], array $extraHeaders = []): array
+	{
+		return static::request('POST', $path, $query, $body, $extraHeaders);
+	}
+
+
+	/**
+	 * do a GET with current token; if 401/403, try a refresh-and-retry once
+	 */
+	protected static function getWithAutoRefresh(string $url, array $headers = [], int $timeout = 30)
+	{
+		// first attempt with current/auto-refreshed token
+		$auth = static::authHeaders();
+		if ($auth === null) {
+			return null; // caller can return a 401 payload
+		}
+		$resp = Remote::get($url, ['headers' => array_merge($auth, $headers), 'timeout' => $timeout]);
+
+		// if unauthorized, force refresh & retry once
+		if (in_array($resp->code(), [401, 403], true)) {
+			// force-refresh by clearing expires_at so accessToken() refreshes
+			$opts     = option('scottboms.etsy-sdk') ?? [];
+			$cacheKey = (string)($opts['cacheKey'] ?? 'tokens');
+			$cache    = static::cache();
+			$data     = $cache->get($cacheKey) ?? [];
+			if (!empty($data['refresh_token'])) {
+				$new = static::refreshToken((string)$opts['clientId'], (string)$data['refresh_token']);
+				if (is_array($new)) {
+					$now = time();
+					$data['access_token']  = (string)($new['access_token']  ?? ($data['access_token'] ?? ''));
+					$data['refresh_token'] = (string)($new['refresh_token'] ?? ($data['refresh_token'] ?? ''));
+					$data['expires_at']    = $now + (int)($new['expires_in'] ?? 3600);
+					$cache->set($cacheKey, $data);
+
+					// retry with fresh token
+					$auth2 = static::authHeaders();
+					if ($auth2 !== null) {
+						return Remote::get($url, ['headers' => array_merge($auth2, $headers), 'timeout' => $timeout]);
+					}
+				}
+			}
+		}
+		return $resp;
 	}
 
 
@@ -215,7 +394,6 @@ class EtsyClient
 		}
 
 
-
 	/**
 	 * build the combined cache key in the /etsy/products route
 	 */
@@ -305,22 +483,16 @@ class EtsyClient
 		$url = $base . $qs;
 
 		// make the request
-		$resp   = Remote::get($url, [
-			'headers' => [
-				'Authorization' => 'Bearer ' . $token,
-				'x-api-key'     => $clientId,
-				'Accept'        => 'application/json',
-			],
-			'timeout' => 30,
-		]);
-
-		$status = $resp->code();
-		$body   = $resp->content(); // raw json from api
-
-		if ($body === '' || $resp->type() !== 'application/json') {
-			$body = $resp->content();
+		$resp = static::getWithAutoRefresh($url);
+		if ($resp === null) {
+			return ['status' => 401, 'body' => json_encode([
+				'authorized' => false,
+				'error' => 'Missing clientId or access token. Reconnect via /etsy/oauth/start.'
+			], JSON_UNESCAPED_SLASHES)];
 		}
 
+		$status = $resp->code();
+		$body   = $resp->content(); // json
 		return ['status' => $status, 'body' => $body];
 	}
 

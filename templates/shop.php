@@ -1,4 +1,8 @@
-<?php use Scottboms\Money\Money; ?>
+<?php
+use Scottboms\Money\Money;
+// echo 'USING: ' . Money::class;
+
+?>
 <?php snippet('header') ?>
 
 <main class="shop">
@@ -21,7 +25,9 @@
             <div style="padding:.75rem 1rem;">
               <div style="font-weight:600;line-height:1.25;"><?= esc($product->title()) ?></div>
               <?php if ($product->price()->isNotEmpty()): ?>
-                <div style="opacity:.7;margin-top:.25rem;"><?= Money::toDollars($product->price(), ['withSymbol' => true, 'symbol' => '$']) ?></div>
+                <div style="opacity:.7;margin-top:.25rem;">
+									<?= Money::format($product->price()) ?> <?= $product->price_currency_code() ?>
+								</div>
               <?php endif; ?>
             </div>
           </a>

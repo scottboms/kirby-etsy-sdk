@@ -62,15 +62,21 @@ class ShopPage extends Page
 			$title = $l['title'] ?? '';
 
 			// price: string or object {amount, currency_code|currency}
-			$price = '';
-			if (isset($l['price'])) {
-				if (is_scalar($l['price'])) {
-					$price = $l['price'];
-				} elseif (is_array($l['price'])) {
-					$amount = $l['price']['amount'] ?? $l['price']['price'] ?? null;
-					$ccy    = $l['price']['currency_code'] ?? $l['price']['currency'] ?? null;
-					$price  = trim(($amount !== null ? $amount : '') . ($ccy ? ' ' . $ccy : ''));
-				}
+			$priceRaw        = $l['price'] ?? null;
+			$priceCents      = '';
+			$priceDivisor    = '';
+			$priceCurrency   = '';
+			$price           = '';
+
+			if (is_array($priceRaw)) {
+				$priceCents   = $priceRaw['amount'] ?? '';
+				$priceDivisor  = $priceRaw['divisor'] ?? '';
+				$priceCurrency = $priceRaw['currency_code'] ?? ($priceRaw['currency'] ?? '');
+				$price = json_encode($priceRaw, JSON_UNESCAPED_SLASHES);
+			} elseif (is_scalar($priceRaw)) {
+				// if etsy ever returns a scalar, just store it in amount and keep others blank
+				$priceCents = $priceRaw;
+				$price = $priceRaw;
 			}
 
 			// first image url from images[]
@@ -84,13 +90,16 @@ class ShopPage extends Page
 			$etsyUrl = $l['url'] ?? '';
 
 			$defs[] = [
-				'slug'     => $id,          // /shop/{listing_id}
-				'template' => 'product',    // create site/templates/product.php when ready
+				'slug'     => $id, // /shop/{listing_id}
+				'template' => 'product', // create site/templates/product.php when ready
 				'num'      => 0,
 				'content'  => [
 					'title'       => $title,
 					'listing_id'  => $id,
-					'price'       => $price,
+					'price' => $price, // convenient json payload
+					'price_cents' => $priceCents, // e.g. "1000"
+					'price_divisor' => $priceDivisor, // e.g. "100"
+					'price_currency_code' => $priceCurrency, // e.g. "USD"
 					'image_url'   => $imageUrl, // <- avoid $page->image() collision
 					'etsy_url'    => $etsyUrl,
 					'raw'         => json_encode($l, JSON_UNESCAPED_SLASHES),

@@ -59,7 +59,7 @@ class Money
 			if (str_contains($s, '.')) {
 				return (float)$s; // already dollars
 			}
-			return $assumeCents ? ($s) / 100.0 : $s;
+			return $assumeCents ? $s / 100.0 : $s;
 		}
 
 		// free-form string: pick first number (e.g. "12.34 USD")
@@ -107,12 +107,15 @@ class Money
 		if ($value instanceof Field) {
 			$value = $value->value();
 		}
-		if (is_string($value) && $value !== '' && ($value[0] === '{' || $value[0] === '[')) {
-			$decoded = json_decode($value, true);
-			if (json_last_error() === JSON_ERROR_NONE) {
-				return self::currencyCode($decoded);
+		if (is_string($value)) {
+			$trim = trim($value);
+			if ($trim !== '' && ($trim[0] === '{' || $trim[0] === '[')) {
+				$decoded = json_decode($trim, true);
+				if (json_last_error() === JSON_ERROR_NONE) {
+					return self::currencyCode($decoded);
+				}
+				return null;
 			}
-			return null;
 		}
 		if (is_array($value)) {
 			if (isset($value['currency_code'])) {
@@ -124,4 +127,78 @@ class Money
 		}
 		return null;
 	}
+
+
+	/**
+	 * convenience: extract [float $valueInDollars, ?string $currencyCode]
+	 */
+	public static function amountAndCurrency($value, array $opts = []): array
+	{
+		$raw = $value instanceof Field ? $value->value() : $value;
+		return [ self::toFloat($raw, $opts), self::currencyCode($raw) ];
+	}
+
+
+	/**
+	 * human formatter that auto-uses currency_code when present
+	 */
+	public static function format($value): string
+	{
+		// unwrap kirby field
+		if ($value instanceof Field) {
+			$value = $value->value();
+		}
+
+		$amount = null;
+		$divisor = 100;
+		$code = null;
+
+		// full etsy money array
+		if (is_array($value)) {
+			if (isset($value['amount'])) {
+				$amount  = $value['amount'];
+				$divisor = isset($value['divisor']) && $value['divisor'] > 0
+					? (float)$value['divisor']
+						: 100.0;
+				$code    = $value['currency_code'] ?? null;
+			} elseif (isset($value['price'])) {
+				// nested
+				return self::format($value['price']);
+			}
+		}
+
+		// json string of the array
+		if (is_string($value)) {
+			$trim = trim($value);
+			if ($trim !== '' && ($trim[0] === '{' || $trim[0] === '[')) {
+				$decoded = json_decode($trim, true);
+				if (json_last_error() === JSON_ERROR_NONE) {
+					return self::format($decoded);
+				}
+			}
+		}
+
+		// raw numerics as fallback
+		if ($amount === null && is_numeric($value)) {
+			$amount = $value;
+			$divisor = str_contains($value, '.') ? 1 : 100;
+		}
+
+		if ($amount === null) {
+			return '';
+		}
+
+		$num = $amount / $divisor;
+
+
+		$symbols = [
+			'USD'=>'$', 'CAD'=>'$', 'AUD'=>'$', 'NZD'=>'$',
+			'EUR'=>'€', 'GBP'=>'£', 'JPY'=>'¥', 'CNY'=>'¥',
+			'SEK'=>'kr','NOK'=>'kr','DKK'=>'kr', 'CHF'=>'CHF',
+		];
+
+		$symbol = $symbols[$code] ?? '';
+		return $symbol . number_format($num, 2, '.', '');
+	}
+
 }
