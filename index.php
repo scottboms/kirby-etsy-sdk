@@ -1,10 +1,12 @@
 <?php
 
-@include_once __DIR__ . '/vendor/autoload.php';
-
 F::loadClasses([
-	'Scottboms\\EtsySDK\\EtsyAuth' => 'classes/EtsyAuth.php',
-	'Scottboms\\EtsySDK\\ShopService' => 'classes/ShopService.php',
+	'Scottboms\\Etsy\\EtsyClient' => 'classes/EtsyClient.php',
+	'Scottboms\\Money\\Money' => 'classes/Money.php',
+], __DIR__);
+
+load([
+	'ShopPage' => 'models/ShopPage.php',
 ], __DIR__);
 
 Kirby::plugin('scottboms/etsy-sdk', [
@@ -17,17 +19,15 @@ Kirby::plugin('scottboms/etsy-sdk', [
 		'listingsItemWithImagesTtl' => 60, // minutes
 	],
 
-	'routes' => require __DIR__ . '/lib/routes.php',
+	'pageModels' => [
+		'shop' => ShopPage::class,
+	],
 
-	'fieldMethods' => require __DIR__ . '/lib/fieldMethods.php',
+	'routes' => require __DIR__ . '/lib/routes.php',
 
 	'templates' => [
 		'shop' => __DIR__ . '/templates/shop.php',
 		'product' => __DIR__ . '/templates/product.php'
-	],
-
-	'snippets' => [
-		'etsy_card' => __DIR__ . '/snippets/etsy-product.php'
 	],
 
 ]);
