@@ -41,7 +41,7 @@ class EtsyClient
 	 */
 	protected static function baseUrl(): string
 	{
-		return 'https://openapi.etsy.com/v3/application';
+		return 'https://api.etsy.com/v3/application';
 	}
 
 
@@ -304,7 +304,7 @@ class EtsyClient
 	 *
 	 * example use:
 	 *   if ($c = EtsyClient::client()) {
-	 *     $r = Remote::get('https://openapi.etsy.com/v3/application/shops/…', [
+	 *     $r = Remote::get('https://api.etsy.com/v3/application/shops/…', [
 	 *       'headers' => $c['headers']
 	 *     ]);
 	 *   }
@@ -356,8 +356,10 @@ class EtsyClient
 			return 0;
 		}
 
+		$base = rtrim(static::baseUrl(), '/');
+
 		// who am I?
-		$me = Remote::get('https://openapi.etsy.com/v3/application/users/me', [
+		$me = Remote::get($base . "/users/{$userId}/shops", [
 			'headers' => $client['headers'],
 			'timeout' => 30,
 		]);
@@ -369,7 +371,7 @@ class EtsyClient
 		}
 
 		// fetch shops for this user
-		$shops = Remote::get("https://openapi.etsy.com/v3/application/users/{$userId}/shops", [
+		$shops = Remote::get($base . "/users/{$userId}/shops", [
 			'headers' => $client['headers'],
 			'timeout' => 30,
 			]);
@@ -432,7 +434,7 @@ class EtsyClient
 
 
 	/**
-	 * call Etsy v3 directly, return raw json + status
+	 * call etsy api v3 directly, return raw json + status
 	 *
 	 * @param int|null $explicitShopId Optionally force a shop id, else resolve from cache/me()
 	 * @param array    $query          Optional query params to pass through (e.g. ['limit'=>25,'state'=>'active'])
@@ -440,7 +442,7 @@ class EtsyClient
 	 */
 	public static function getListingsByShop(?int $explicitShopId = null, array $query = []): array
 	{
-		// ensure we have a usable token + client id
+		/// ensure we have a usable token + client id
 		$opts      = option('scottboms.etsy-sdk') ?? [];
 		$clientId  = $opts['clientId'] ?? '';
 		$cacheKey  = $opts['cacheKey'] ?? 'tokens';
@@ -462,27 +464,44 @@ class EtsyClient
 			], JSON_UNESCAPED_SLASHES)];
 		}
 
-		// build v3 url
-		// common endpoint: GET /v3/application/shops/{shop_id}/listings
-		$base = "https://openapi.etsy.com/v3/application/shops/{$shopId}/listings";
-
-		// default to includes=images unless explicitly disabled (?images=0)
+		// normalize query and caching
 		$imagesOn = !in_array(strtolower($query['images'] ?? '1'), ['0','false','no'], true);
-		unset($query['images']); // not an Etsy param
+		unset($query['images']); // internal-only toggle, not an etsy param
 
-		if ($imagesOn) {
-			// only add includes if caller hasn't specified one already
-			if (!isset($query['includes'])) {
-				$query['includes'] = 'images';
+		if ($imagesOn && !isset($query['includes'])) {
+			$query['includes'] = 'images';
+		}
+
+		// we allow ?refresh=1 to bypass cache;
+		// ?debug is not part of etsy params
+		$forceRefresh = in_array(strtolower((string)($query['refresh'] ?? '0')), ['1','true','yes'], true);
+		unset($query['refresh']); // not part of upstream call
+		$debug = in_array(strtolower($query['debug'] ?? '0'), ['1','true','yes'], true);
+		unset($query['debug']); // not part of upstream call
+
+		// build a products cache key from etsy params
+		$key = static::productsKey($shopId, $query);
+		$cache = static::cache();
+
+		// ttl for product listing cache (seconds)
+		// default is 10 minutes
+		$ttl = $opts['productsTtl'] ?? 600;
+
+		// serve from cache when available
+		if (!$forceRefresh) {
+			$cached = $cache->get($key);
+			if (is_string($cached) && $cached !== '') {
+				return ['status' => 200, 'body' => $cached];
 			}
 		}
 
-		// pass-through query params
-		unset($query['refresh'], $query['debug']); // optional
-		$qs  = $query ? ('?' . http_build_query($query)) : '';
-		$url = $base . $qs;
+		// build request
+		// common endpoint: GET /v3/application/shops/{shop_id}/listings
+		$base = rtrim(static::baseUrl(), '/') . "/shops/{$shopId}/listings";
+		$qs   = $query ? ('?' . http_build_query($query)) : '';
+		$url  = $base . $qs;
 
-		// make the request
+		// make the request with auto refresh
 		$resp = static::getWithAutoRefresh($url);
 		if ($resp === null) {
 			return ['status' => 401, 'body' => json_encode([
@@ -493,6 +512,33 @@ class EtsyClient
 
 		$status = $resp->code();
 		$body   = $resp->content(); // json
+
+		// cache only successful responses
+		if ($status === 200 && $body !== '') {
+			$cache->set($key, $body, $ttl);
+		}
+
+		// include rate-limit headers in debug
+		// won't be cached
+		if ($debug) {
+			$out = [
+				'status'  => $status,
+				'body'    => $body,
+				'headers' => [
+					'x-ratelimit-limit'     => $resp->header('x-ratelimit-limit') ?? '',
+					'x-ratelimit-remaining' => $resp->header('x-ratelimit-remaining') ?? '',
+				],
+				'cache'   => [
+					'key'     => $key,
+					'fresh'   => $status === 200 && !$forceRefresh ? false : true,
+					'ttl'     => $ttl,
+				],
+			];
+			// keep method contract (status+body)
+			// full debug payload, expose via route
+			return ['status' => 200, 'body' => json_encode($out, JSON_UNESCAPED_SLASHES)];
+		}
+
 		return ['status' => $status, 'body' => $body];
 	}
 

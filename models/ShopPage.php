@@ -2,6 +2,7 @@
 
 use Kirby\Cms\Page;
 use Kirby\Cms\Pages;
+use Kirby\Toolkit\Str;
 use Scottboms\Etsy\EtsyClient;
 
 /**
@@ -56,57 +57,127 @@ class ShopPage extends Page
 		foreach ($listings as $item) {
 			$l = is_array($item) ? $item : $item;
 
-			$id    = $l['listing_id'] ?? $l['listingId'] ?? '';
+			$id = $l['listing_id'] ?? '';
 			if ($id === '') continue;
 
 			$title = $l['title'] ?? '';
 
-			// price: string or object {amount, currency_code|currency}
-			$priceRaw        = $l['price'] ?? null;
-			$priceCents      = '';
-			$priceDivisor    = '';
-			$priceCurrency   = '';
-			$price           = '';
+			// slug from title, fallback to id
+			$slug = Str::slug($title) ?: $id;
 
-			if (is_array($priceRaw)) {
-				$priceCents   = $priceRaw['amount'] ?? '';
-				$priceDivisor  = $priceRaw['divisor'] ?? '';
-				$priceCurrency = $priceRaw['currency_code'] ?? ($priceRaw['currency'] ?? '');
-				$price = json_encode($priceRaw, JSON_UNESCAPED_SLASHES);
-			} elseif (is_scalar($priceRaw)) {
-				// if etsy ever returns a scalar, just store it in amount and keep others blank
-				$priceCents = $priceRaw;
-				$price = $priceRaw;
+			// helper to coerce any scalar-ish value to a string safely
+			$toString = static function($v): string {
+				if ($v === null) return '';
+				if (is_bool($v)) return $v ? 'true' : 'false';
+				if (is_scalar($v)) return (string)$v; // int/float/string
+				return ''; // ignore non-scalars here
+			};
+
+			// simple string values
+			$content = [
+				'title'                       => $toString($l['title'] ?? ''),
+				'listing_id'                  => $toString($l['listing_id'] ?? ''),
+				'description'                 => $toString($l['description'] ?? ''),
+				'state'                       => $toString($l['state'] ?? ''),
+				'original_creation_timestamp' => $toString($l['original_creation_timestamp'] ?? ''),
+				'quantity'                    => $toString($l['quantity'] ?? ''),
+				'featured_rank'               => $toString($l['featured_rank'] ?? ''),
+				'shop_url'                    => $toString($l['url'] ?? ''),
+				'num_favorers'                => $toString($l['num_favorers'] ?? ''),
+				'is_taxable'                  => $toString($l['is_taxable'] ?? ''),
+				'listing_type'                => $toString($l['listing_type'] ?? ''),
+				'item_weight'                 => $toString($l['item_weight'] ?? ''),
+				'item_weight_unit'            => $toString($l['item_weight_unit'] ?? ''),
+				'item_length'                 => $toString($l['item_length'] ?? ''),
+				'item_width'                  => $toString($l['item_width'] ?? ''),
+				'item_height'                 => $toString($l['item_height'] ?? ''),
+				'item_dimensions_unit'        => $toString($l['item_dimensions_unit'] ?? ''),
+				// (optional) keep the full raw json if you still want deep access in templates:
+				//'raw' => json_encode($l, JSON_UNESCAPED_SLASHES),
+			];
+
+			// featured_rank
+			// 1 => "yes", -1 => "no"
+			$fr = (int)($l['featured_rank'] ?? 0);
+			$content['featured'] = $fr === 1 ? 'yes' : ($fr === -1 ? 'no' : '');
+
+			// tags
+			$tags = $l['tags'] ?? [];
+			if (is_array($tags)) {
+				$content['tags'] = implode(', ', array_map('strval', $tags));
 			}
 
-			// first image url from images[]
-			$imageUrl = '';
-			if (!empty($l['images'][0])) {
-				$img0    = is_array($l['images'][0]) ? $l['images'][0] : $l['images'][0];
-				$imageUrl = $img0['url_570xN'] ?? $img0['url_fullxfull'] ?? $img0['url'] ?? '';
+			// materials
+			$materials = $l['materials'] ?? [];
+			if (is_array($materials)) {
+				$content['materials'] = implode(', ', array_map('strval', $materials));
 			}
 
-			// optional etsy url (if present in payload)
-			$etsyUrl = $l['url'] ?? '';
+			// skus
+			$skus = $l['skus'] ?? [];
+			if (is_array($skus)) {
+				$content['skus'] = implode(', ', array_map('strval', $skus));
+			}
+
+			// price (flattened to simple string fields)
+			$price = $l['price'] ?? null;
+			if (is_array($price)) {
+				$amount  = (int)($price['amount'] ?? 0);
+				$divisor = (int)($price['divisor'] ?? 100) ?: 100;
+
+				$content['price_cents']   = (string)$amount;
+				$content['currency_code'] = (string)($price['currency_code'] ?? '');
+				$content['divisor']       = (string)$divisor;
+				$content['price']         = number_format($amount / $divisor, 2, '.', '');
+			}
+
+			// images
+			$images = $l['images'] ?? [];
+			if (is_array($images) && !empty($images)) {
+				// store the whole array as json string
+				$content['etsy_images'] = json_encode($images, JSON_UNESCAPED_SLASHES);
+			}
+
 
 			$defs[] = [
-				'slug'     => $id, // /shop/{listing_id}
-				'template' => 'product', // create site/templates/product.php when ready
+				'slug'     => $slug,
+				'template' => 'product',
 				'num'      => 0,
-				'content'  => [
-					'title'       => $title,
-					'listing_id'  => $id,
-					'price' => $price, // convenient json payload
-					'price_cents' => $priceCents, // e.g. "1000"
-					'price_divisor' => $priceDivisor, // e.g. "100"
-					'price_currency_code' => $priceCurrency, // e.g. "USD"
-					'image_url'   => $imageUrl, // <- avoid $page->image() collision
-					'etsy_url'    => $etsyUrl,
-					'raw'         => json_encode($l, JSON_UNESCAPED_SLASHES),
-				],
+				'content'  => $content,
 			];
 		}
 
 		return Pages::factory($defs, $this);
+	}
+
+
+	/**
+	 * read a value from the raw etsy json by dot-path
+	 * examples: etsy('price.amount'), etsy('images.0.url_fullxfull')
+	 */
+	public function etsy(string $path, $default = null)
+	{
+		$raw = $this->raw();
+		if ($raw === '') return $default;
+
+		$data = json_decode($raw, true);
+		if (!is_array($data)) return $default;
+
+		$parts = preg_split('/\./', $path);
+		$cur   = $data;
+
+		foreach ($parts as $p) {
+			// numeric index?
+			if (ctype_digit($p)) {
+				$i = (int)$p;
+				if (!isset($cur[$i])) return $default;
+				$cur = $cur[$i];
+			} else {
+				if (!is_array($cur) || !array_key_exists($p, $cur)) return $default;
+				$cur = $cur[$p];
+			}
+		}
+
+		return $cur;
 	}
 }

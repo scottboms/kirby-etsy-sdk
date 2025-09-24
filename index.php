@@ -23,6 +23,8 @@ Kirby::plugin('scottboms/etsy-sdk', [
 		'shop' => ShopPage::class,
 	],
 
+	'pageMethods' => require __DIR__ . '/lib/pageMethods.php',
+
 	'routes' => require __DIR__ . '/lib/routes.php',
 
 	'templates' => [
