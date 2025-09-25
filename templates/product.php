@@ -50,7 +50,12 @@ use Scottboms\Money\Money;
 				<dt>Weight</dt>
 				<dd><?= $page->item_weight() ?> <?= $page->item_weight_unit() ?></dd>
 				<dt>Materials</dt>
-				<dd><?= $page->materials() ?></dd>
+				<dd>
+					<ul>
+					<?php foreach($page->materials()->lower()->split(',') as $material): ?>
+						<li><?= $material ?></li>
+					<?php endforeach?></dd>
+					</ul>
 				<dt>Featured?</dt>
 				<dd><?= $page->featured() ?></dd>
 				<dt>Favorites</dt>
@@ -58,11 +63,15 @@ use Scottboms\Money\Money;
 				<dt>Tags</dt>
 				<dd>
 					<ul>
-						<?php foreach($page->tags() as $tag): ?>
+						<?php foreach($page->tags()->lower()->split(',') as $tag): ?>
 							<li><?= $tag ?></li>
 						<?php endforeach ?>
 					</ul>
 				</dd>
+				<dt>Quantity Available</dt>
+				<dd><?= $page->quantity() ?></dd>
+				<dt>Created In</dt>
+				<dd><time datetime="<?= $page->creation_date() ?>"><?= $page->creation_date()->toDate("Y") ?></time></dd>
 			</dl>
 		</div>
 

@@ -79,7 +79,6 @@ class ShopPage extends Page
 				'listing_id'                  => $toString($l['listing_id'] ?? ''),
 				'description'                 => $toString($l['description'] ?? ''),
 				'state'                       => $toString($l['state'] ?? ''),
-				'original_creation_timestamp' => $toString($l['original_creation_timestamp'] ?? ''),
 				'quantity'                    => $toString($l['quantity'] ?? ''),
 				'featured_rank'               => $toString($l['featured_rank'] ?? ''),
 				'shop_url'                    => $toString($l['url'] ?? ''),
@@ -93,8 +92,15 @@ class ShopPage extends Page
 				'item_height'                 => $toString($l['item_height'] ?? ''),
 				'item_dimensions_unit'        => $toString($l['item_dimensions_unit'] ?? ''),
 				// (optional) keep the full raw json if you still want deep access in templates:
-				//'raw' => json_encode($l, JSON_UNESCAPED_SLASHES),
+				// 'raw' => json_encode($l, JSON_UNESCAPED_SLASHES),
 			];
+
+			// original creation timestamp
+			$ts = (int)($l['original_creation_timestamp'] ?? 0);
+			if ($ts > 0) {
+			    $content['original_creation_timestamp'] = (string)$ts; // raw value
+			    $content['creation_date'] = date('Y-m-d H:i:s', $ts); // parsed string
+			}
 
 			// featured_rank
 			// 1 => "yes", -1 => "no"
