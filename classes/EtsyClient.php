@@ -216,7 +216,7 @@ class EtsyClient
 					$now = time();
 					$data['access_token']  = $new['access_token']  ?? ($data['access_token'] ?? '');
 					$data['refresh_token'] = $new['refresh_token'] ?? ($data['refresh_token'] ?? '');
-					$data['expires_at']    = $now + $new['expires_in'] ?? 3600;
+					$data['expires_at'] = $now + $new['expires_in'] ?? 3600;
 					$cache->set($cacheKey, $data);
 
 					// retry with fresh auth headers
@@ -351,49 +351,38 @@ class EtsyClient
 			return $cached;
 		}
 
-		$client = static::client();
-		if (!$client) {
+		$me = static::get('users/me');
+		if ($me['status'] !== 200 || empty($me['body'])) {
 			return 0;
 		}
 
-		$base = rtrim(static::baseUrl(), '/');
-
-		// who am I?
-		$me = Remote::get($base . "/users/{$userId}/shops", [
-			'headers' => $client['headers'],
-			'timeout' => 30,
-		]);
-
-		$meData = json_decode($me->content(), true);
+		$meData = json_decode($me['body'], true) ?: [];
 		$userId = $meData['user_id'] ?? 0;
 		if ($userId <= 0) {
 			return 0;
 		}
 
-		// fetch shops for this user
-		$shops = Remote::get($base . "/users/{$userId}/shops", [
-			'headers' => $client['headers'],
-			'timeout' => 30,
-			]);
-
-			$shopsData = json_decode($shops->content(), true);
-			$shopId = 0;
-
-			// handle either {results:[{shop_id:…},…]} or a single object
-			if (is_array($shopsData)) {
-				if (isset($shopsData['results']) && is_array($shopsData['results']) && !empty($shopsData['results'])) {
-					$shopId = $shopsData['results'][0]['shop_id'] ?? 0;
-				} else {
-					$shopId = $shopsData['shop_id'] ?? 0;
-				}
-			}
-
-			if ($shopId > 0) {
-				$cache->set('shop_id', $shopId);
-			}
-
-			return $shopId;
+		$shops = static::get("users/{$userId}/shops");
+		if ($shops['status'] !== 200 || empty($shops['body'])) {
+			return 0;
 		}
+
+		$shopsData = json_decode($shops['body'], true) ?: [];
+		$shopId = 0;
+
+		// handle either {results:[{shop_id:…},…]} or a single object
+		if (isset($shopsData['results']) && is_array($shopsData['results']) && !empty($shopsData['results'])) {
+			$shopId = $shopsData['results'][0]['shop_id'] ?? 0;
+		} elseif (is_array($shopsData)) {
+			$shopId = $shopsData['shop_id'] ?? 0;
+		}
+
+		if ($shopId > 0) {
+			$cache->set('shop_id', $shopId);
+		}
+
+		return $shopId;
+	}
 
 
 	/**
@@ -474,20 +463,28 @@ class EtsyClient
 
 		// we allow ?refresh=1 to bypass cache;
 		// ?debug is not part of etsy params
-		$forceRefresh = in_array(strtolower((string)($query['refresh'] ?? '0')), ['1','true','yes'], true);
-		unset($query['refresh']); // not part of upstream call
+		$forceRefresh = in_array(strtolower($query['refresh'] ?? '0'), ['1','true','yes'], true);
+		unset($query['refresh']);
+
+		// debug tools
 		$debug = in_array(strtolower($query['debug'] ?? '0'), ['1','true','yes'], true);
-		unset($query['debug']); // not part of upstream call
+		unset($query['debug']);
 
-		// build a products cache key from etsy params
-		$key = static::productsKey($shopId, $query);
+		// our hardcoded policy:
+		// - if active_only=1 -> use the dedicated /listings/active endpoint
+		// - otherwise -> merge ACTIVE + SOLD_OUT from the generic /listings?state=... endpoint (two calls)
+		$activeOnly = in_array(strtolower($query['active_only'] ?? '0'), ['1','true','yes'], true);
+		unset($query['active_only']);
+
+		// never accept upstream state overrides
+		unset($query['state'], $query['states']);
+
+		// build cache key that reflects mode + effective params
+		$paramsForKey = $query + ['_mode' => $activeOnly ? 'active_only' : 'active+sold_out'];
+		$key   = static::productsKey($shopId, $paramsForKey);
 		$cache = static::cache();
+		$ttl   = $opts['productsTtl'] ?? 600;
 
-		// ttl for product listing cache (seconds)
-		// default is 10 minutes
-		$ttl = $opts['productsTtl'] ?? 600;
-
-		// serve from cache when available
 		if (!$forceRefresh) {
 			$cached = $cache->get($key);
 			if (is_string($cached) && $cached !== '') {
@@ -495,51 +492,99 @@ class EtsyClient
 			}
 		}
 
-		// build request
-		// common endpoint: GET /v3/application/shops/{shop_id}/listings
-		$base = rtrim(static::baseUrl(), '/') . "/shops/{$shopId}/listings";
-		$qs   = $query ? ('?' . http_build_query($query)) : '';
-		$url  = $base . $qs;
+		$base = rtrim(static::baseUrl(), '/');
 
-		// make the request with auto refresh
-		$resp = static::getWithAutoRefresh($url);
-		if ($resp === null) {
-			return ['status' => 401, 'body' => json_encode([
-				'authorized' => false,
-				'error' => 'Missing clientId or access token. Reconnect via /etsy/oauth/start.'
+		// helper: GET with auto-refresh
+		$get = function (string $url) {
+			return static::getWithAutoRefresh($url);
+		};
+
+		if ($activeOnly) {
+			// single endpoint: /shops/{id}/listings/active
+			$q   = $query; // no state param here
+			$url = "{$base}/shops/{$shopId}/listings/active" . (empty($q) ? '' : '?' . http_build_query($q));
+			$resp = $get($url);
+
+			if ($resp === null) {
+				return ['status' => 401, 'body' => json_encode([
+					'authorized' => false,
+					'error'      => 'Missing clientId or access token. Reconnect via /etsy/oauth/start.'
+				], JSON_UNESCAPED_SLASHES)];
+			}
+
+			$status = $resp->code();
+			$body   = $resp->content();
+
+			if ($status === 200 && $body !== '') {
+				$cache->set($key, $body, $ttl);
+			}
+
+			if ($debug) {
+				return ['status' => 200, 'body' => json_encode([
+					'status'  => $status,
+					'body'    => $body,
+					'headers' => [
+						'x-ratelimit-limit'     => $resp->header('x-ratelimit-limit') ?? '',
+						'x-ratelimit-remaining' => $resp->header('x-ratelimit-remaining') ?? '',
+					],
+					'cache'   => ['key' => $key, 'fresh' => true, 'ttl' => $ttl],
+				], JSON_UNESCAPED_SLASHES)];
+			}
+
+			return ['status' => $status, 'body' => $body];
+		}
+
+		// merge ACTIVE + SOLD_OUT using the generic endpoint
+		$states = ['active', 'sold_out'];
+		$allResults = [];
+		$totalCount = 0;
+		$lastCode   = 200;
+		$lastResp   = null;
+
+		foreach ($states as $state) {
+			$q = $query;
+			$q['state'] = $state;
+			$url = "{$base}/shops/{$shopId}/listings" . (empty($q) ? '' : '?' . http_build_query($q));
+			$resp = $get($url);
+			if ($resp === null) continue;
+			$lastResp = $resp;
+			$code = $resp->code();
+			$lastCode = $code;
+
+			if ($code !== 200) {
+				continue;
+			}
+
+			$data = json_decode($resp->content(), true);
+			if (isset($data['results']) && is_array($data['results'])) {
+				$allResults = array_merge($allResults, $data['results']);
+				$totalCount += $data['count'] ?? count($data['results']);
+			} elseif (is_array($data)) {
+				$allResults = array_merge($allResults, $data);
+				$totalCount += count($data);
+			}
+		}
+
+		$merged = json_encode([
+			'count'   => $totalCount,
+			'results' => $allResults,
+		], JSON_UNESCAPED_SLASHES);
+
+		$cache->set($key, $merged, $ttl);
+
+		if ($debug) {
+			return ['status' => 200, 'body' => json_encode([
+				'status'  => 200,
+				'body'    => $merged,
+				'headers' => $lastResp ? [
+					'x-ratelimit-limit'     => $lastResp->header('x-ratelimit-limit') ?? '',
+					'x-ratelimit-remaining' => $lastResp->header('x-ratelimit-remaining') ?? '',
+					] : [],
+				'cache'   => ['key' => $key, 'fresh' => true, 'ttl' => $ttl],
 			], JSON_UNESCAPED_SLASHES)];
 		}
 
-		$status = $resp->code();
-		$body   = $resp->content(); // json
-
-		// cache only successful responses
-		if ($status === 200 && $body !== '') {
-			$cache->set($key, $body, $ttl);
-		}
-
-		// include rate-limit headers in debug
-		// won't be cached
-		if ($debug) {
-			$out = [
-				'status'  => $status,
-				'body'    => $body,
-				'headers' => [
-					'x-ratelimit-limit'     => $resp->header('x-ratelimit-limit') ?? '',
-					'x-ratelimit-remaining' => $resp->header('x-ratelimit-remaining') ?? '',
-				],
-				'cache'   => [
-					'key'     => $key,
-					'fresh'   => $status === 200 && !$forceRefresh ? false : true,
-					'ttl'     => $ttl,
-				],
-			];
-			// keep method contract (status+body)
-			// full debug payload, expose via route
-			return ['status' => 200, 'body' => json_encode($out, JSON_UNESCAPED_SLASHES)];
-		}
-
-		return ['status' => $status, 'body' => $body];
+		return ['status' => 200, 'body' => $merged];
 	}
 
 }

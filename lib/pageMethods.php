@@ -48,12 +48,12 @@ return [
 	'timestampToDate' => function (string $fieldKey, string $format = 'Y-m-d H:i:s'): string {
 		$val = $this->content()->get($fieldKey)->value();
 		if ($val === null || $val === '') return '';
-		$ts = (int)$val;
+		$ts = $val;
 		if ($ts <= 0) return '';
 		if ($ts > 2000000000) { // ms guard
 			$ts = intdiv($ts, 1000);
 		}
 		return date($format, $ts);
-	}
+	},
 
 ];

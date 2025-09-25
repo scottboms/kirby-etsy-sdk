@@ -77,6 +77,7 @@ class ShopPage extends Page
 			$content = [
 				'title'                       => $toString($l['title'] ?? ''),
 				'listing_id'                  => $toString($l['listing_id'] ?? ''),
+				'state'                       => $toString($l['state']) ?? '',
 				'description'                 => $toString($l['description'] ?? ''),
 				'state'                       => $toString($l['state'] ?? ''),
 				'quantity'                    => $toString($l['quantity'] ?? ''),
@@ -103,9 +104,16 @@ class ShopPage extends Page
 			}
 
 			// featured_rank
-			// 1 => "yes", -1 => "no"
+			// 1 (positive values) => "yes", -1 => "no"
 			$fr = (int)($l['featured_rank'] ?? 0);
-			$content['featured'] = $fr === 1 ? 'yes' : ($fr === -1 ? 'no' : '');
+
+			if ($fr >= 1) {
+				$content['featured'] = 'yes';
+			} elseif ($fr === -1) {
+				$content['featured'] = 'no';
+			} else {
+				$content['featured'] = '';
+			}
 
 			// tags
 			$tags = $l['tags'] ?? [];

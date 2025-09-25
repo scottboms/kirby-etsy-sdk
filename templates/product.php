@@ -28,7 +28,6 @@ use Scottboms\Money\Money;
 			<?php endif ?>
 		</figure>
 
-
 		<div style="display: flex; flex-flow: row wrap; justify-content: flex-start; align-items: flex-start; gap: 1rem;">
 			<?php foreach ($page->listingImages() as $img): ?>
 				<figure style="width: 20%; height: 150px; overflow: hidden">
@@ -70,6 +69,8 @@ use Scottboms\Money\Money;
 				</dd>
 				<dt>Quantity Available</dt>
 				<dd><?= $page->quantity() ?></dd>
+				<dt>Status?</dt>
+				<dd style="color: #ff0000;"><?= ucwords(Str::replace($page->state(), '_', ' ')) ?></dd>
 				<dt>Created In</dt>
 				<dd><time datetime="<?= $page->creation_date() ?>"><?= $page->creation_date()->toDate("Y") ?></time></dd>
 			</dl>
