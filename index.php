@@ -38,6 +38,7 @@ Kirby::plugin('scottboms/etsy-sdk',
 	extends: [
 		'options' => [
 			'clientId'    => null,
+			'apiSecret'   => null,
 			'redirectUri' => null,
 			'scopes'      => ['listings_r', 'profile_r', 'shops_r'],
 			'cacheKey'    => 'tokens',

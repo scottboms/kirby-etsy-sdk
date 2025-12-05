@@ -139,15 +139,16 @@ class EtsyClient
 	{
 		$opts     = option('scottboms.etsy-sdk') ?? [];
 		$clientId = (string)($opts['clientId'] ?? '');
+		$apiSecret = (string)($opts['apiSecret'] ?? '');
 		$token    = static::accessToken();
 
-		if ($clientId === '' || $token === null) {
+		if ($clientId === '' || $apiSecret === '' || $token === null) {
 			return null;
 		}
 
 		return [
 			'Authorization' => 'Bearer ' . $token,
-			'x-api-key'     => $clientId,
+			'x-api-key'     => $clientId . ':' . $apiSecret,
 			'Accept'        => 'application/json',
 		];
 	}
@@ -168,7 +169,7 @@ class EtsyClient
 		if ($auth === null) {
 			return [
 				'status' => 401,
-				'body'   => json_encode(['authorized' => false, 'error' => 'Missing clientId or access token'], JSON_UNESCAPED_SLASHES),
+				'body'   => json_encode(['authorized' => false, 'error' => 'Missing clientId, apiSecret or access token'], JSON_UNESCAPED_SLASHES),
 				'headers'=> [],
 			];
 		}
@@ -313,9 +314,10 @@ class EtsyClient
 	{
 		$opts     = option('scottboms.etsy-sdk') ?? [];
 		$clientId = $opts['clientId'] ?? '';
+		$apiSecret = (string)($opts['apiSecret'] ?? '');
 		$access   = static::accessToken();
 
-		if ($clientId === '' || $access === null) {
+		if ($clientId === '' || $apiSecret === '' || $access === null) {
 			return null;
 		}
 
@@ -324,7 +326,7 @@ class EtsyClient
 			'client_id'    => $clientId,
 			'headers'      => [
 				'Authorization' => 'Bearer ' . $access,
-				'x-api-key'     => $clientId,
+				'x-api-key'     => $clientId . ':' . $apiSecret,
 				'Accept'        => 'application/json',
 			],
 		];
@@ -434,14 +436,15 @@ class EtsyClient
 		/// ensure we have a usable token + client id
 		$opts      = option('scottboms.etsy-sdk') ?? [];
 		$clientId  = $opts['clientId'] ?? '';
+		$apiSecret = $opts['apiSecret'] ?? '';
 		$cacheKey  = $opts['cacheKey'] ?? 'tokens';
 		$tokens    = static::cache()->get($cacheKey) ?? [];
 		$token     = $tokens['access_token'] ?? '';
 
-		if ($clientId === '' || $token === '') {
+		if ($clientId === '' || $apiSecret === '' || $token === '') {
 			return ['status' => 401, 'body' => json_encode([
 				'authorized' => false,
-				'error'      => 'Missing clientId or access token. Reconnect via /etsy/oauth/start.'
+				'error'      => 'Missing clientId, apiSecret  or access token. Reconnect via /etsy/oauth/start.'
 			], JSON_UNESCAPED_SLASHES)];
 		}
 
